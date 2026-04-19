@@ -1,20 +1,30 @@
-import os
-import json
-import time
-import logging
-import anthropic
+import os, json, time, logging, asyncio
 import httpx
 from app.models import ParsedIssue, TestCase
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")
-DEFAULT_OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o")
+# Free provider model sets
+GROQ_MODELS = {
+    "llama-3.3-70b-versatile",
+    "llama3-70b-8192",
+    "llama3-8b-8192",
+    "gemma2-9b-it",
+    "deepseek-r1-distill-llama-70b",
+    "mixtral-8x7b-32768",
+}
+GEMINI_MODELS = {
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
+    "gemini-2.0-flash",
+}
+MISTRAL_MODELS = {
+    "mistral-small-latest",
+    "open-mistral-nemo",
+    "open-mixtral-8x7b",
+}
 
-# Provider routing
-ANTHROPIC_MODELS = {"claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"}
-OPENAI_MODELS    = {"gpt-4o", "gpt-4o-mini", "gpt-4-turbo"}
-GROQ_MODELS      = {"llama-3.3-70b-versatile", "mixtral-8x7b-32768", "llama3-70b-8192"}
+DEFAULT_MODEL = os.getenv("DEFAULT_LLM_MODEL", "llama-3.3-70b-versatile")
 
 SYSTEM_PROMPT = """You are a senior QA engineer. Given a Jira user story and a test template, generate structured test cases.
 
@@ -42,10 +52,8 @@ RULES:
 
 def _build_user_prompt(issue: ParsedIssue, template_yaml: str) -> str:
     return f"""## Jira Issue: {issue.id}
-
 **Summary:** {issue.summary}
-**Type:** {issue.issue_type}
-**Priority:** {issue.priority}
+**Type:** {issue.issue_type} | **Priority:** {issue.priority}
 **Components:** {', '.join(issue.components) or 'N/A'}
 
 **Description:**
@@ -54,12 +62,8 @@ def _build_user_prompt(issue: ParsedIssue, template_yaml: str) -> str:
 **Acceptance Criteria:**
 {issue.acceptance_criteria or 'Not specified — infer from description.'}
 
----
-
 ## Test Template (YAML):
 {template_yaml}
-
----
 
 Generate test cases now. Return ONLY the JSON array."""
 
@@ -71,108 +75,103 @@ def _parse_response(raw: str, issue: ParsedIssue) -> list[TestCase]:
         if raw.startswith("json"):
             raw = raw[4:]
         raw = raw.strip()
-
     try:
         cases_raw = json.loads(raw)
     except json.JSONDecodeError as e:
-        raise ValueError(f"LLM returned invalid JSON: {e}\n\nRaw (first 500 chars):\n{raw[:500]}")
-
+        raise ValueError(f"LLM returned invalid JSON: {e}\n\nRaw:\n{raw[:400]}")
     if not isinstance(cases_raw, list):
         raise ValueError("LLM response was not a JSON array.")
-
-    test_cases = []
-    for i, tc in enumerate(cases_raw):
-        test_cases.append(TestCase(
-            id=tc.get("id", f"TC_{i+1:03d}"),
-            title=tc.get("title", ""),
-            type=tc.get("type", "Positive"),
-            priority=tc.get("priority", "P1"),
-            preconditions=tc.get("preconditions", ""),
-            steps=tc.get("steps", []),
-            test_data=tc.get("test_data", ""),
-            expected_result=tc.get("expected_result", ""),
-            linked_jira_id=tc.get("linked_jira_id", issue.id),
-        ))
-
-    if len(test_cases) < 5:
-        raise ValueError(f"LLM returned only {len(test_cases)} test cases (minimum 5 required). Try regenerating.")
-
-    return test_cases
+    tcs = [TestCase(
+        id=tc.get("id", f"TC_{i+1:03d}"),
+        title=tc.get("title", ""),
+        type=tc.get("type", "Positive"),
+        priority=tc.get("priority", "P1"),
+        preconditions=tc.get("preconditions", ""),
+        steps=tc.get("steps", []),
+        test_data=tc.get("test_data", ""),
+        expected_result=tc.get("expected_result", ""),
+        linked_jira_id=tc.get("linked_jira_id", issue.id),
+    ) for i, tc in enumerate(cases_raw)]
+    if len(tcs) < 5:
+        raise ValueError(f"LLM returned only {len(tcs)} test cases (minimum 5). Try regenerating.")
+    return tcs
 
 
-async def _call_anthropic(model: str, user_prompt: str) -> tuple[str, int, int]:
-    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
-    message = client.messages.create(
-        model=model,
-        max_tokens=4096,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": user_prompt}],
-    )
-    return message.content[0].text, message.usage.input_tokens, message.usage.output_tokens
-
-
-async def _call_openai(model: str, user_prompt: str) -> tuple[str, int, int]:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise ValueError("OpenAI API key is not configured. Add OPENAI_API_KEY to backend/.env and restart the server.")
-    
-    last_err = None
+async def _call_groq(model: str, prompt: str) -> tuple[str, int, int]:
+    key = os.getenv("GROQ_API_KEY")
+    if not key:
+        raise ValueError("Groq API key not configured. Get a free key at console.groq.com and add GROQ_API_KEY to backend/.env")
     for attempt in range(3):
-        try:
-            async with httpx.AsyncClient(timeout=60) as client:
-                resp = await client.post(
-                    "https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                    json={
-                        "model": model,
-                        "messages": [
-                            {"role": "system", "content": SYSTEM_PROMPT},
-                            {"role": "user", "content": user_prompt},
-                        ],
-                        "max_tokens": 4096,
-                    },
-                )
-            if resp.status_code == 429:
-                wait = 2 ** attempt  # 1s, 2s, 4s
-                logger.warning("OpenAI 429 rate limit, retrying in %ds (attempt %d/3)", wait, attempt + 1)
-                await __import__("asyncio").sleep(wait)
-                last_err = f"OpenAI rate limit (429). Wait a moment and try again, or switch to a Claude model."
-                continue
-            resp.raise_for_status()
-            data = resp.json()
-            text = data["choices"][0]["message"]["content"]
-            usage = data.get("usage", {})
-            return text, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
-        except httpx.HTTPStatusError as e:
-            if e.response.status_code == 429:
-                last_err = "OpenAI rate limit (429). Wait a moment and try again, or switch to a Claude model."
-                continue
-            raise
-    raise ValueError(last_err or "OpenAI request failed after 3 retries.")
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.post(
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "max_tokens": 4096,
+                    "messages": [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt},
+                    ],
+                },
+            )
+        if resp.status_code == 429:
+            await asyncio.sleep(2 ** attempt)
+            continue
+        resp.raise_for_status()
+        d = resp.json()
+        u = d.get("usage", {})
+        return d["choices"][0]["message"]["content"], u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
+    raise ValueError("Groq rate limit hit. Wait a moment and try again.")
 
 
-async def _call_groq(model: str, user_prompt: str) -> tuple[str, int, int]:
-    api_key = os.getenv("GROQ_API_KEY")
-    if not api_key:
-        raise ValueError("Groq API key is not configured. Add GROQ_API_KEY to backend/.env and restart the server.")
+async def _call_gemini(model: str, prompt: str) -> tuple[str, int, int]:
+    key = os.getenv("GEMINI_API_KEY")
+    if not key:
+        raise ValueError("Gemini API key not configured. Get a free key at aistudio.google.com and add GEMINI_API_KEY to backend/.env")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            url,
+            params={"key": key},
             json={
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "max_tokens": 4096,
+                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": 4096},
             },
         )
+    if resp.status_code == 429:
+        raise ValueError("Gemini rate limit hit. Wait a moment and try again.")
     resp.raise_for_status()
-    data = resp.json()
-    text = data["choices"][0]["message"]["content"]
-    usage = data.get("usage", {})
-    return text, usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
+    d = resp.json()
+    text = d["candidates"][0]["content"]["parts"][0]["text"]
+    usage = d.get("usageMetadata", {})
+    return text, usage.get("promptTokenCount", 0), usage.get("candidatesTokenCount", 0)
+
+
+async def _call_mistral(model: str, prompt: str) -> tuple[str, int, int]:
+    key = os.getenv("MISTRAL_API_KEY")
+    if not key:
+        raise ValueError("Mistral API key not configured. Get a free key at console.mistral.ai and add MISTRAL_API_KEY to backend/.env")
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(
+            "https://api.mistral.ai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            json={
+                "model": model,
+                "max_tokens": 4096,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": prompt},
+                ],
+            },
+        )
+    if resp.status_code == 429:
+        raise ValueError("Mistral rate limit hit. Wait a moment and try again.")
+    resp.raise_for_status()
+    d = resp.json()
+    u = d.get("usage", {})
+    return d["choices"][0]["message"]["content"], u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
 
 
 async def generate_test_cases(
@@ -180,24 +179,20 @@ async def generate_test_cases(
     template_yaml: str,
     llm_provider: str | None = None,
 ) -> tuple[list[TestCase], int, int, int]:
-    """Returns (test_cases, latency_ms, input_tokens, output_tokens)."""
     model = llm_provider or DEFAULT_MODEL
-    user_prompt = _build_user_prompt(issue, template_yaml)
-
+    prompt = _build_user_prompt(issue, template_yaml)
     start = time.time()
 
-    if model in ANTHROPIC_MODELS or model.startswith("claude"):
-        raw, input_tokens, output_tokens = await _call_anthropic(model, user_prompt)
-    elif model in OPENAI_MODELS or model.startswith("gpt"):
-        raw, input_tokens, output_tokens = await _call_openai(DEFAULT_OPENAI_MODEL, user_prompt)
-    elif model in GROQ_MODELS or "llama" in model or "mixtral" in model:
-        raw, input_tokens, output_tokens = await _call_groq(model, user_prompt)
+    if model in GROQ_MODELS:
+        raw, inp, out = await _call_groq(model, prompt)
+    elif model in GEMINI_MODELS or model.startswith("gemini"):
+        raw, inp, out = await _call_gemini(model, prompt)
+    elif model in MISTRAL_MODELS or "mistral" in model or "mixtral" in model:
+        raw, inp, out = await _call_mistral(model, prompt)
     else:
-        # Default to Anthropic
-        raw, input_tokens, output_tokens = await _call_anthropic(model, user_prompt)
+        # fallback to Groq
+        raw, inp, out = await _call_groq(model, prompt)
 
     latency_ms = int((time.time() - start) * 1000)
-    logger.info("LLM done | model=%s latency_ms=%d in=%d out=%d", model, latency_ms, input_tokens, output_tokens)
-
-    test_cases = _parse_response(raw, issue)
-    return test_cases, latency_ms, input_tokens, output_tokens
+    logger.info("LLM | model=%s latency=%dms in=%d out=%d", model, latency_ms, inp, out)
+    return _parse_response(raw, issue), latency_ms, inp, out

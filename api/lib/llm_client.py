@@ -1,16 +1,17 @@
 import os, json, time, logging, asyncio
-import anthropic
 import httpx
 from api.lib.models import ParsedIssue, TestCase
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL       = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")
-DEFAULT_OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+GROQ_MODELS = {
+    "llama-3.3-70b-versatile", "llama3-70b-8192", "llama3-8b-8192",
+    "gemma2-9b-it", "deepseek-r1-distill-llama-70b", "mixtral-8x7b-32768",
+}
+GEMINI_MODELS = {"gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash"}
+MISTRAL_MODELS = {"mistral-small-latest", "open-mistral-nemo", "open-mixtral-8x7b"}
 
-ANTHROPIC_MODELS = {"claude-sonnet-4-5", "claude-opus-4-5", "claude-haiku-4-5"}
-OPENAI_MODELS    = {"gpt-4o", "gpt-4o-mini", "gpt-4-turbo"}
-GROQ_MODELS      = {"llama-3.3-70b-versatile", "mixtral-8x7b-32768", "llama3-70b-8192"}
+DEFAULT_MODEL = os.getenv("DEFAULT_LLM_MODEL", "llama-3.3-70b-versatile")
 
 SYSTEM_PROMPT = """You are a senior QA engineer. Given a Jira user story and a test template, generate structured test cases.
 
@@ -82,25 +83,15 @@ def _parse(raw: str, issue: ParsedIssue) -> list[TestCase]:
     return tcs
 
 
-async def _call_anthropic(model: str, prompt: str) -> tuple[str, int, int]:
-    client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY"))
-    msg = client.messages.create(
-        model=model, max_tokens=4096,
-        system=SYSTEM_PROMPT,
-        messages=[{"role": "user", "content": prompt}],
-    )
-    return msg.content[0].text, msg.usage.input_tokens, msg.usage.output_tokens
-
-
-async def _call_openai(model: str, prompt: str) -> tuple[str, int, int]:
-    key = os.getenv("OPENAI_API_KEY")
+async def _call_groq(model: str, prompt: str) -> tuple[str, int, int]:
+    key = os.getenv("GROQ_API_KEY")
     if not key:
-        raise ValueError("OpenAI API key not configured. Add OPENAI_API_KEY to your environment variables.")
+        raise ValueError("Groq API key not configured. Get a free key at console.groq.com and add GROQ_API_KEY to your environment.")
     for attempt in range(3):
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
+                "https://api.groq.com/openai/v1/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
                 json={"model": model, "max_tokens": 4096,
                       "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                                    {"role": "user", "content": prompt}]},
@@ -112,21 +103,44 @@ async def _call_openai(model: str, prompt: str) -> tuple[str, int, int]:
         d = resp.json()
         u = d.get("usage", {})
         return d["choices"][0]["message"]["content"], u.get("prompt_tokens", 0), u.get("completion_tokens", 0)
-    raise ValueError("OpenAI rate limit (429). Wait a moment or switch to a Claude model.")
+    raise ValueError("Groq rate limit hit. Wait a moment and try again.")
 
 
-async def _call_groq(model: str, prompt: str) -> tuple[str, int, int]:
-    key = os.getenv("GROQ_API_KEY")
+async def _call_gemini(model: str, prompt: str) -> tuple[str, int, int]:
+    key = os.getenv("GEMINI_API_KEY")
     if not key:
-        raise ValueError("Groq API key not configured. Add GROQ_API_KEY to your environment variables.")
+        raise ValueError("Gemini API key not configured. Get a free key at aistudio.google.com and add GEMINI_API_KEY to your environment.")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(
-            "https://api.groq.com/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
+            url, params={"key": key},
+            json={"system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                  "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                  "generationConfig": {"maxOutputTokens": 4096}},
+        )
+    if resp.status_code == 429:
+        raise ValueError("Gemini rate limit hit. Wait a moment and try again.")
+    resp.raise_for_status()
+    d = resp.json()
+    text = d["candidates"][0]["content"]["parts"][0]["text"]
+    usage = d.get("usageMetadata", {})
+    return text, usage.get("promptTokenCount", 0), usage.get("candidatesTokenCount", 0)
+
+
+async def _call_mistral(model: str, prompt: str) -> tuple[str, int, int]:
+    key = os.getenv("MISTRAL_API_KEY")
+    if not key:
+        raise ValueError("Mistral API key not configured. Get a free key at console.mistral.ai and add MISTRAL_API_KEY to your environment.")
+    async with httpx.AsyncClient(timeout=60) as client:
+        resp = await client.post(
+            "https://api.mistral.ai/v1/chat/completions",
+            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
             json={"model": model, "max_tokens": 4096,
                   "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                                 {"role": "user", "content": prompt}]},
         )
+    if resp.status_code == 429:
+        raise ValueError("Mistral rate limit hit. Wait a moment and try again.")
     resp.raise_for_status()
     d = resp.json()
     u = d.get("usage", {})
@@ -140,14 +154,14 @@ async def generate_test_cases(
     prompt = _build_prompt(issue, template_yaml)
     start = time.time()
 
-    if model in ANTHROPIC_MODELS or model.startswith("claude"):
-        raw, inp, out = await _call_anthropic(model, prompt)
-    elif model in OPENAI_MODELS or model.startswith("gpt"):
-        raw, inp, out = await _call_openai(DEFAULT_OPENAI_MODEL, prompt)
-    elif model in GROQ_MODELS or "llama" in model or "mixtral" in model:
+    if model in GROQ_MODELS:
         raw, inp, out = await _call_groq(model, prompt)
+    elif model in GEMINI_MODELS or model.startswith("gemini"):
+        raw, inp, out = await _call_gemini(model, prompt)
+    elif model in MISTRAL_MODELS or "mistral" in model or "mixtral" in model:
+        raw, inp, out = await _call_mistral(model, prompt)
     else:
-        raw, inp, out = await _call_anthropic(model, prompt)
+        raw, inp, out = await _call_groq(model, prompt)
 
     latency_ms = int((time.time() - start) * 1000)
     logger.info("LLM | model=%s latency=%dms in=%d out=%d", model, latency_ms, inp, out)

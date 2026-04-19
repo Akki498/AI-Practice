@@ -1,12 +1,14 @@
 import { useState } from 'react'
 
 const LLM_PROVIDERS = [
-  { value: 'claude-sonnet-4-5',      label: 'Claude Sonnet', sub: 'Anthropic',   icon: '✦' },
-  { value: 'claude-opus-4-5',        label: 'Claude Opus',   sub: 'Anthropic',   icon: '✦' },
-  { value: 'gpt-4o',                 label: 'GPT-4o',        sub: 'OpenAI',      icon: '⬡' },
-  { value: 'gpt-4o-mini',            label: 'GPT-4o Mini',   sub: 'OpenAI Fast', icon: '⬡' },
-  { value: 'llama-3.3-70b-versatile',label: 'Llama 3.3 70B', sub: 'Groq (Fast)', icon: '⚡' },
-  { value: 'mixtral-8x7b-32768',     label: 'Mixtral 8x7B',  sub: 'Groq (Fast)', icon: '⚡' },
+  { value: 'llama-3.3-70b-versatile',   label: 'Llama 3.3 70B',  sub: 'Groq · Free',    icon: '⚡' },
+  { value: 'llama3-70b-8192',           label: 'Llama 3 70B',    sub: 'Groq · Free',    icon: '⚡' },
+  { value: 'gemma2-9b-it',              label: 'Gemma 2 9B',     sub: 'Groq · Free',    icon: '⚡' },
+  { value: 'deepseek-r1-distill-llama-70b', label: 'DeepSeek R1', sub: 'Groq · Free',   icon: '⚡' },
+  { value: 'gemini-1.5-flash',          label: 'Gemini 1.5 Flash', sub: 'Google · Free', icon: '✦' },
+  { value: 'gemini-1.5-pro',            label: 'Gemini 1.5 Pro',   sub: 'Google · Free', icon: '✦' },
+  { value: 'mistral-small-latest',      label: 'Mistral Small',  sub: 'Mistral · Free', icon: '◆' },
+  { value: 'open-mistral-nemo',         label: 'Mistral Nemo',   sub: 'Mistral · Free', icon: '◆' },
 ]
 
 const TEMPLATES = [

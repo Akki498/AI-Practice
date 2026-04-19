@@ -8,7 +8,7 @@ import { generateTestCases } from './api'
 export default function App() {
   const [creds, setCreds] = useState({ base_url: '', email: '', api_token: '' })
   const [connected, setConnected] = useState(false)
-  const [llmProvider, setLlmProvider] = useState('claude-sonnet-4-5')
+  const [llmProvider, setLlmProvider] = useState('llama-3.3-70b-versatile')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
   const [issue, setIssue] = useState(null)
