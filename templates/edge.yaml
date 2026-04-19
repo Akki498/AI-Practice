@@ -1,0 +1,19 @@
+name: Edge Cases
+description: >
+  Explores unusual, extreme, and boundary conditions that may expose hidden bugs.
+
+coverage_categories:
+  - Edge: Unusual but valid inputs and states
+  - Boundary: Min/max values, empty collections, single-item lists
+  - Negative: Malformed data, concurrent operations, race conditions
+
+depth: thorough
+tone: technical
+
+minimum_test_cases: 5
+
+guidance: |
+  - Think about what happens at the extremes of every input field.
+  - Consider concurrency: what if two users do the same action simultaneously?
+  - Include empty string, null, zero, and maximum-length inputs.
+  - Test data should include special characters, unicode, and whitespace.

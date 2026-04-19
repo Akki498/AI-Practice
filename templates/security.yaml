@@ -1,0 +1,21 @@
+name: Security
+description: >
+  Validates that the feature does not introduce security vulnerabilities.
+  Focus on authentication, authorization, input validation, and data exposure.
+
+coverage_categories:
+  - Security: Auth bypass, privilege escalation, injection attacks
+  - Negative: Unauthorized access attempts, tampered tokens
+  - Edge: Unusual payloads designed to probe for vulnerabilities
+
+depth: thorough
+tone: technical
+
+minimum_test_cases: 5
+
+guidance: |
+  - Test with users of different roles (admin, regular user, unauthenticated).
+  - Include SQL injection and XSS payloads in test_data fields.
+  - Verify that sensitive data is not exposed in responses or logs.
+  - Check that rate limiting and brute-force protections are in place.
+  - All security cases should be P0.

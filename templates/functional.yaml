@@ -1,0 +1,20 @@
+name: Functional
+description: >
+  Validates that the feature works as specified in the user story.
+  Focus on happy paths, expected inputs, and core business logic.
+
+coverage_categories:
+  - Positive: Core happy-path flows that match acceptance criteria
+  - Negative: Invalid inputs, missing required fields, unauthorized access
+  - Edge: Boundary values, empty states, maximum limits
+
+depth: standard
+tone: formal
+
+minimum_test_cases: 5
+
+guidance: |
+  - Ensure every acceptance criterion has at least one test case.
+  - Include at least 2 negative cases.
+  - Steps should be written from the end-user perspective.
+  - Test data should be realistic but anonymized.

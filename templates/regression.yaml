@@ -1,0 +1,20 @@
+name: Regression
+description: >
+  Ensures existing functionality is not broken by the new change.
+  Focus on integration points, shared components, and previously reported bugs.
+
+coverage_categories:
+  - Positive: Existing flows that must continue to work
+  - Negative: Previously fixed bugs that must not reappear
+  - Boundary: Limit conditions that have historically caused failures
+
+depth: thorough
+tone: formal
+
+minimum_test_cases: 6
+
+guidance: |
+  - Reference linked components and downstream dependencies.
+  - Include at least one test per linked component.
+  - Prioritize P0 and P1 cases.
+  - Note any known fragile areas in preconditions.
