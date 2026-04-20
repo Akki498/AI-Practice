@@ -86,7 +86,10 @@ def _parse(raw: str, issue: ParsedIssue) -> list[TestCase]:
 async def _call_groq(model: str, prompt: str) -> tuple[str, int, int]:
     key = os.getenv("GROQ_API_KEY")
     if not key:
-        raise ValueError("Groq API key not configured. Get a free key at console.groq.com and add GROQ_API_KEY to your environment.")
+        raise ValueError(
+            "Groq API key not configured. Add GROQ_API_KEY to your environment. "
+            "If deployed to Vercel, set it under Project Settings → Environment Variables."
+        )
     for attempt in range(3):
         async with httpx.AsyncClient(timeout=60) as client:
             resp = await client.post(
@@ -109,7 +112,10 @@ async def _call_groq(model: str, prompt: str) -> tuple[str, int, int]:
 async def _call_gemini(model: str, prompt: str) -> tuple[str, int, int]:
     key = os.getenv("GEMINI_API_KEY")
     if not key:
-        raise ValueError("Gemini API key not configured. Get a free key at aistudio.google.com and add GEMINI_API_KEY to your environment.")
+        raise ValueError(
+            "Gemini API key not configured. Add GEMINI_API_KEY to your environment. "
+            "If deployed to Vercel, set it under Project Settings → Environment Variables."
+        )
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(
@@ -130,7 +136,10 @@ async def _call_gemini(model: str, prompt: str) -> tuple[str, int, int]:
 async def _call_mistral(model: str, prompt: str) -> tuple[str, int, int]:
     key = os.getenv("MISTRAL_API_KEY")
     if not key:
-        raise ValueError("Mistral API key not configured. Get a free key at console.mistral.ai and add MISTRAL_API_KEY to your environment.")
+        raise ValueError(
+            "Mistral API key not configured. Add MISTRAL_API_KEY to your environment. "
+            "If deployed to Vercel, set it under Project Settings → Environment Variables."
+        )
     async with httpx.AsyncClient(timeout=60) as client:
         resp = await client.post(
             "https://api.mistral.ai/v1/chat/completions",
